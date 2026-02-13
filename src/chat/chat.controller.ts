@@ -154,4 +154,15 @@ export class ChatController {
       data: {},
     };
   }
+
+  @Post('stop/:id')
+  stopGeneration(@Param('id') id: string) {
+    const stopped = this.chatService.stopGeneration(id);
+    return {
+      msg: stopped ? '已停止生成' : '当前没有正在生成的响应',
+      data: {
+        stopped,
+      },
+    };
+  }
 }

@@ -23,6 +23,7 @@ import { SendMessageDto } from './dto/send-message.dto';
 @Injectable()
 export class ChatService {
   private chatSubjects = new Map<string, Subject<MessageEvent>>();
+  private chatAbortControllers = new Map<string, AbortController>();
 
   private logger = new Logger();
 
@@ -65,7 +66,58 @@ export class ChatService {
     }
   }
 
+  private isAbortError(error: unknown) {
+    if (!error || typeof error !== 'object') {
+      return false;
+    }
+
+    const abortError = error as {
+      name?: string;
+      code?: string;
+      message?: string;
+    };
+
+    return (
+      abortError.name === 'AbortError' ||
+      abortError.code === 'ABORT_ERR' ||
+      abortError.code === 'ERR_CANCELED' ||
+      abortError.message?.includes('aborted') === true
+    );
+  }
+
+  private initAbortController(chatId: string) {
+    this.stopGeneration(chatId, false);
+    const controller = new AbortController();
+    this.chatAbortControllers.set(chatId, controller);
+    return controller;
+  }
+
+  private clearAbortController(chatId: string) {
+    this.chatAbortControllers.delete(chatId);
+  }
+
+  stopGeneration(chatId: string, notifyClient = true) {
+    const controller = this.chatAbortControllers.get(chatId);
+    if (!controller) {
+      return false;
+    }
+
+    controller.abort();
+    this.clearAbortController(chatId);
+
+    if (notifyClient) {
+      this.sendMessageToChat(chatId, {
+        type: 'stopped',
+        content: '已停止生成',
+        isComplete: true,
+      });
+    }
+
+    return true;
+  }
+
   async useGeminiToChat({ id, message, imgUrl, fileId }: SendMessageDto) {
+    const abortController = this.initAbortController(id);
     try {
       let filePath = '';
       const fileContent: FileContent[] = [];
@@ -97,6 +149,7 @@ export class ChatService {
         message,
         filePath,
         imgUrl,
+        abortController.signal,
       );
 
       let fullContent = '';
@@ -125,6 +178,11 @@ export class ChatService {
 
       this.logger.log(`聊天 ${id} 的完整响应已发送`);
     } catch (error) {
+      if (this.isAbortError(error) || abortController.signal.aborted) {
+        this.logger.log(`聊天 ${id} 已中断`);
+        return;
+      }
+
       this.logger.error(`聊天 ${id} 出错：${error}`);
 
       // 发送错误信息到前端
@@ -142,6 +200,8 @@ export class ChatService {
         `聊天出错: ${error || '未知错误'}`,
         HttpStatus.INTERNAL_SERVER_ERROR,
       );
+    } finally {
+      this.clearAbortController(id);
     }
   }
 
